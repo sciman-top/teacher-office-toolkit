@@ -25,6 +25,23 @@
 
 ---
 
+## 2. 实战避坑与精简配置经验
+
+- **Chrome 扩展最小组合（避免冗余与付费墙）**：
+  - 日常仅常驻 **猫抓（Cat-Catch）** 即可，搭配桌面端 **IDM** 与本地 CLI；
+  - 无需安装功能重叠且有付费/水印限制的 `CocoCut`、`Video DownloadHelper`、`Live Stream Downloader`；
+  - 仅在极少数既无直链也无 `.m3u8` 的非 DRM 网页播放场景，才按需临时启用 `FetchV` 录制模式。
+- **IDM 弹出“由于法律原因，IDM 无法下载此受保护的数据”**：
+  - 表示资源受 DRM 或受保护加密机制限制；不要继续换下载器强行抓取，直接停止并走官方离线缓存/授权渠道。
+- **Windows 版 Chrome 读取 Cookie 失败**：
+  - 新版 Windows Chrome 对本地 Cookie 数据库启用了加密保护，直接运行 `yt-dlp --cookies-from-browser chrome` 常会报错；
+  - 稳妥做法：通过浏览器扩展导出 Netscape 格式 `cookies.txt`，传给 `yt-dlp --cookies cookies.txt ...`（用完后及时删除 `cookies.txt`，仓库 `.gitignore` 已忽略该文件）。
+- **遇到 `403 Forbidden` 或只下到几 KB 的小文件**：
+  - 通常是缺少 `Referer` / `User-Agent` / `Cookie` 或遇到了伪装后缀分片（如伪装成 `.png`/`.jpg` 的 `.ts`）；
+  - 用 **猫抓** 或 Chrome `F12 -> Network` 复制完整请求头，改用 `N_m3u8DL-RE` 并带上 `-H "Referer: 页面URL"` 下载。
+
+---
+
 ## 2. 课堂播放与 PPT 嵌入常用 `ffmpeg` 处理
 
 也可直接调用 [scripts/media-helper.ps1](./scripts/media-helper.ps1)：

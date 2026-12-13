@@ -15,6 +15,13 @@
 2. **可选外置、优雅降级**：作为 `Teacher-AI-Workspace` 的可选外置协同工具，缺失时不阻塞主仓核心链；缺工具时提示 `winget` 安装命令。
 3. **合规边界**：音视频采集仅限公开或已获授权的非 DRM 教学资料，不提供任何绕过 DRM、付费墙或访问控制的功能。
 
+### 项目规范（已固化）
+1. **输出目录优先级**：命令行 `-OutputDir` > 环境变量 `TEACHER_TOOLKIT_OUTPUT` > 本地配置 `config.local.json`（参考 [config.local.example.json](./config.local.example.json)，已被 `.gitignore` 忽略）> 默认桌面独立目录 `Desktop\TeacherToolkitMedia`（不再混入系统 `Downloads\Video`）。
+2. **文件命名约定**：
+   - 多集/专题：`《<名称>》第<两位编号>集.mp4`（如 `《物理实验》第01集.mp4`），确保排序稳定且无冗余站点后缀；
+   - `-NameMode Clean | Raw`：默认 `Clean` 剥离常见网页 SEO 后缀并过滤 Windows 非法字符，需完整标题时传 `-NameMode Raw`。
+3. **脚本契约**：统一使用 `-Action`、`-OutputDir`、`-Force`，默认开启幂等跳过（已存在非空 `.mp4` 不重复下载）。
+
 ## 增量生长方向
 
 按真实高频痛点逐步扩展（不提前写空代码）：

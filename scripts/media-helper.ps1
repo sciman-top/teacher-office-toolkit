@@ -3,6 +3,7 @@
     教师日常媒体素材采集与课堂兼容处理薄封装脚本（仅限非 DRM 公开/授权资料）。
 .DESCRIPTION
     协调调用本机 yt-dlp、N_m3u8DL-RE 与 ffmpeg，支持环境检测、单条/批量音视频下载、片段裁剪与 PPT 兼容转码。
+    输出目录优先级：命令行 -OutputDir > 环境变量 TEACHER_TOOLKIT_OUTPUT > 仓库根 config.local.json > Desktop\TeacherToolkitMedia。
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +16,9 @@ param(
     [string]$Referer,
     [string]$Cookies,
     [string]$Name,
-    [string]$OutputDir = (Join-Path $HOME 'Downloads\Video'),
+    [ValidateSet('Clean', 'Raw')]
+    [string]$NameMode = 'Clean',
+    [string]$OutputDir,
     [switch]$Mp4,
     [switch]$Force,
 
@@ -51,17 +54,52 @@ function Assert-Tool {
     return $cmd.Source
 }
 
+function Resolve-OutputDir {
+    param(
+        [string]$ExplicitDir
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
+        return $ExplicitDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:TEACHER_TOOLKIT_OUTPUT)) {
+        return $env:TEACHER_TOOLKIT_OUTPUT.Trim()
+    }
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $localConfigPath = Join-Path $repoRoot 'config.local.json'
+    if (Test-Path -LiteralPath $localConfigPath) {
+        try {
+            $cfg = Get-Content -LiteralPath $localConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($cfg.PSObject.Properties['OutputDir'] -and -not [string]::IsNullOrWhiteSpace($cfg.OutputDir)) {
+                return $cfg.OutputDir.Trim()
+            }
+        }
+        catch {
+            Write-Warning "读取本地配置失败，将回退默认输出目录：$localConfigPath"
+        }
+    }
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ([string]::IsNullOrWhiteSpace($desktop)) {
+        $desktop = Join-Path $HOME 'Desktop'
+    }
+    return (Join-Path $desktop 'TeacherToolkitMedia')
+}
+
 function Get-SafeFileName {
     param(
         [string]$RawName,
+        [ValidateSet('Clean', 'Raw')][string]$Mode = 'Clean',
         [string]$Fallback = ''
     )
     if ([string]::IsNullOrWhiteSpace($RawName)) {
         return $Fallback
     }
+    $working = $RawName
+    if ($Mode -eq 'Clean') {
+        $working = $working -replace '\s*-\s*[^-]*(?:在线观看|免费观看|高清完整版|成人短剧).*$', ''
+    }
     $invalidChars = [IO.Path]::GetInvalidFileNameChars()
     $sb = [System.Text.StringBuilder]::new()
-    foreach ($ch in $RawName.ToCharArray()) {
+    foreach ($ch in $working.ToCharArray()) {
         if ($invalidChars -contains $ch) {
             $null = $sb.Append('_')
         }
@@ -74,6 +112,18 @@ function Get-SafeFileName {
         return $Fallback
     }
     return $cleaned
+}
+
+function Format-SeriesEpisodeName {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [Parameter(Mandatory = $true)][int]$Index
+    )
+    $trimmed = $BaseName.Trim()
+    if ($trimmed.StartsWith('《') -and $trimmed.EndsWith('》')) {
+        return ('{0} 第{1:D2}集' -f $trimmed, $Index)
+    }
+    return ('《{0}》第{1:D2}集' -f $trimmed, $Index)
 }
 
 function Resolve-DownloadItems {
@@ -119,7 +169,7 @@ function Resolve-DownloadItems {
                 $trimmed = $line.Trim()
                 if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
                 $idx++
-                $itemName = if ($DefaultName) { '{0}_{1:D2}' -f $DefaultName, $idx } else { '' }
+                $itemName = if ($DefaultName) { Format-SeriesEpisodeName -BaseName $DefaultName -Index $idx } else { '' }
                 $items.Add([PSCustomObject]@{
                     Url     = $trimmed
                     Name    = $itemName
@@ -135,7 +185,7 @@ function Resolve-DownloadItems {
             $u = $Urls[$i]
             if ([string]::IsNullOrWhiteSpace($u)) { continue }
             $itemName = if ($DefaultName) {
-                if ($multi) { '{0}_{1:D2}' -f $DefaultName, ($i + 1) } else { $DefaultName }
+                if ($multi) { Format-SeriesEpisodeName -BaseName $DefaultName -Index ($i + 1) } else { $DefaultName }
             } else { '' }
             $items.Add([PSCustomObject]@{
                 Url     = $u.Trim()
@@ -152,6 +202,7 @@ function Invoke-SingleDownload {
     param(
         [Parameter(Mandatory = $true)][string]$TargetUrl,
         [string]$ItemName,
+        [ValidateSet('Clean', 'Raw')][string]$Mode = 'Clean',
         [string]$ItemReferer,
         [string]$CookiePath,
         [Parameter(Mandatory = $true)][string]$DestDir,
@@ -159,7 +210,7 @@ function Invoke-SingleDownload {
         [switch]$Overwrite
     )
 
-    $safeName = Get-SafeFileName -RawName $ItemName
+    $safeName = Get-SafeFileName -RawName $ItemName -Mode $Mode
     if ($ForceMp4 -and $safeName -and -not $Overwrite) {
         $expectedMp4 = Join-Path $DestDir "$safeName.mp4"
         if ((Test-Path -LiteralPath $expectedMp4) -and ((Get-Item -LiteralPath $expectedMp4).Length -gt 0)) {
@@ -223,19 +274,22 @@ switch ($Action) {
         if ($items.Count -eq 0) {
             throw 'download 操作需要提供 -Url 或有效的 -BatchFile。'
         }
+        $resolvedOutputDir = Resolve-OutputDir -ExplicitDir $OutputDir
         $null = Assert-Tool -ToolName 'ffmpeg' -WingetId 'Gyan.FFmpeg'
-        if (-not (Test-Path -LiteralPath $OutputDir)) {
-            $null = New-Item -ItemType Directory -Path $OutputDir -Force
+        if (-not (Test-Path -LiteralPath $resolvedOutputDir)) {
+            $null = New-Item -ItemType Directory -Path $resolvedOutputDir -Force
         }
+        Write-Host "[输出目录] $resolvedOutputDir" -ForegroundColor DarkCyan
 
         $failed = 0
         foreach ($item in $items) {
             $code = Invoke-SingleDownload `
                 -TargetUrl $item.Url `
                 -ItemName $item.Name `
+                -Mode $NameMode `
                 -ItemReferer $item.Referer `
                 -CookiePath $Cookies `
-                -DestDir $OutputDir `
+                -DestDir $resolvedOutputDir `
                 -ForceMp4:$Mp4 `
                 -Overwrite:$Force
             if ($code -ne 0) {

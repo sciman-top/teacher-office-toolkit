@@ -8,5 +8,6 @@
 *.tmp
 *.part
 cookies.txt
+*.local.json
 Logs/
 output/

@@ -1,0 +1,12 @@
+# 忽略本地临时下载与媒体产物
+*.mp4
+*.mkv
+*.ts
+*.m4a
+*.mp3
+*.wav
+*.tmp
+*.part
+cookies.txt
+Logs/
+output/

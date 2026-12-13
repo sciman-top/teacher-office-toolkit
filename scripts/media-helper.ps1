@@ -2,7 +2,7 @@
 .SYNOPSIS
     教师日常媒体素材采集与课堂兼容处理薄封装脚本（仅限非 DRM 公开/授权资料）。
 .DESCRIPTION
-    协调调用本机 yt-dlp、N_m3u8DL-RE 与 ffmpeg，支持环境检测、音视频下载、片段裁剪与 PPT 兼容转码。
+    协调调用本机 yt-dlp、N_m3u8DL-RE 与 ffmpeg，支持环境检测、单条/批量音视频下载、片段裁剪与 PPT 兼容转码。
 #>
 [CmdletBinding()]
 param(
@@ -10,11 +10,14 @@ param(
     [ValidateSet('check', 'download', 'clip', 'ppt-mp4')]
     [string]$Action,
 
-    [string]$Url,
+    [string[]]$Url,
+    [string]$BatchFile,
     [string]$Referer,
     [string]$Cookies,
     [string]$Name,
     [string]$OutputDir = (Join-Path $HOME 'Downloads\Video'),
+    [switch]$Mp4,
+    [switch]$Force,
 
     [string]$InputFile,
     [string]$OutputFile,
@@ -48,6 +51,149 @@ function Assert-Tool {
     return $cmd.Source
 }
 
+function Get-SafeFileName {
+    param(
+        [string]$RawName,
+        [string]$Fallback = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($RawName)) {
+        return $Fallback
+    }
+    $invalidChars = [IO.Path]::GetInvalidFileNameChars()
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($ch in $RawName.ToCharArray()) {
+        if ($invalidChars -contains $ch) {
+            $null = $sb.Append('_')
+        }
+        else {
+            $null = $sb.Append($ch)
+        }
+    }
+    $cleaned = ($sb.ToString() -replace '\s{2,}', ' ').Trim().TrimEnd('.')
+    if ([string]::IsNullOrWhiteSpace($cleaned)) {
+        return $Fallback
+    }
+    return $cleaned
+}
+
+function Resolve-DownloadItems {
+    param(
+        [string[]]$Urls,
+        [string]$BatchPath,
+        [string]$DefaultName,
+        [string]$DefaultReferer
+    )
+    $items = [System.Collections.Generic.List[PSCustomObject]]::new()
+
+    if (-not [string]::IsNullOrWhiteSpace($BatchPath)) {
+        if (-not (Test-Path -LiteralPath $BatchPath)) {
+            throw "指定的 -BatchFile 不存在：$BatchPath"
+        }
+        $ext = [IO.Path]::GetExtension($BatchPath).ToLowerInvariant()
+        if ($ext -eq '.json') {
+            $raw = Get-Content -LiteralPath $BatchPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($entry in @($raw)) {
+                if ([string]::IsNullOrWhiteSpace($entry.Url)) { continue }
+                $items.Add([PSCustomObject]@{
+                    Url     = $entry.Url.Trim()
+                    Name    = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
+                    Referer = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                })
+            }
+        }
+        elseif ($ext -eq '.csv') {
+            $rows = Import-Csv -LiteralPath $BatchPath -Encoding UTF8
+            foreach ($row in $rows) {
+                if ([string]::IsNullOrWhiteSpace($row.Url)) { continue }
+                $items.Add([PSCustomObject]@{
+                    Url     = $row.Url.Trim()
+                    Name    = if ($row.PSObject.Properties['Name']) { [string]$row.Name } else { '' }
+                    Referer = if ($row.PSObject.Properties['Referer'] -and $row.Referer) { [string]$row.Referer } else { $DefaultReferer }
+                })
+            }
+        }
+        else {
+            $lines = Get-Content -LiteralPath $BatchPath -Encoding UTF8
+            $idx = 0
+            foreach ($line in $lines) {
+                $trimmed = $line.Trim()
+                if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+                $idx++
+                $itemName = if ($DefaultName) { '{0}_{1:D2}' -f $DefaultName, $idx } else { '' }
+                $items.Add([PSCustomObject]@{
+                    Url     = $trimmed
+                    Name    = $itemName
+                    Referer = $DefaultReferer
+                })
+            }
+        }
+    }
+
+    if ($Urls -and $Urls.Count -gt 0) {
+        $multi = ($Urls.Count -gt 1) -or ($items.Count -gt 0)
+        for ($i = 0; $i -lt $Urls.Count; $i++) {
+            $u = $Urls[$i]
+            if ([string]::IsNullOrWhiteSpace($u)) { continue }
+            $itemName = if ($DefaultName) {
+                if ($multi) { '{0}_{1:D2}' -f $DefaultName, ($i + 1) } else { $DefaultName }
+            } else { '' }
+            $items.Add([PSCustomObject]@{
+                Url     = $u.Trim()
+                Name    = $itemName
+                Referer = $DefaultReferer
+            })
+        }
+    }
+
+    return $items
+}
+
+function Invoke-SingleDownload {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetUrl,
+        [string]$ItemName,
+        [string]$ItemReferer,
+        [string]$CookiePath,
+        [Parameter(Mandatory = $true)][string]$DestDir,
+        [switch]$ForceMp4,
+        [switch]$Overwrite
+    )
+
+    $safeName = Get-SafeFileName -RawName $ItemName
+    if ($ForceMp4 -and $safeName -and -not $Overwrite) {
+        $expectedMp4 = Join-Path $DestDir "$safeName.mp4"
+        if ((Test-Path -LiteralPath $expectedMp4) -and ((Get-Item -LiteralPath $expectedMp4).Length -gt 0)) {
+            Write-Host "[跳过] 目标文件已存在：$expectedMp4" -ForegroundColor Yellow
+            return 0
+        }
+    }
+
+    $isStreamManifest = $TargetUrl -match '\.(m3u8|mpd)(\?|$)'
+    if ($isStreamManifest) {
+        $null = Assert-Tool -ToolName 'N_m3u8DL-RE' -WingetId 'nilaoda.N_m3u8DL-RE'
+        $dlArgs = @($TargetUrl, '--save-dir', $DestDir, '--auto-select')
+        if ($safeName) { $dlArgs += @('--save-name', $safeName) }
+        if ($ItemReferer) { $dlArgs += @('-H', "Referer: $ItemReferer") }
+        if ($ForceMp4) { $dlArgs += @('-M', 'format=mp4') }
+        Write-Host "[N_m3u8DL-RE] 开始下载流媒体到: $DestDir ($safeName)" -ForegroundColor Cyan
+        & N_m3u8DL-RE @dlArgs | Out-Host
+        return [int]$LASTEXITCODE
+    }
+    else {
+        $null = Assert-Tool -ToolName 'yt-dlp' -WingetId 'yt-dlp.yt-dlp'
+        $template = if ($safeName) { "$safeName.%(ext)s" } else { '%(title)s.%(ext)s' }
+        $outPattern = Join-Path $DestDir $template
+        $dlArgs = @('-o', $outPattern)
+        if ($ItemReferer) { $dlArgs += @('--referer', $ItemReferer) }
+        if ($CookiePath) { $dlArgs += @('--cookies', $CookiePath) }
+        if ($ForceMp4) { $dlArgs += @('--merge-output-format', 'mp4', '--remux-video', 'mp4') }
+        $dlArgs += $TargetUrl
+        Write-Host "[yt-dlp] 开始下载到: $DestDir ($safeName)" -ForegroundColor Cyan
+        & yt-dlp @dlArgs | Out-Host
+        return [int]$LASTEXITCODE
+    }
+}
+
 switch ($Action) {
     'check' {
         Sync-SessionPath
@@ -73,36 +219,36 @@ switch ($Action) {
     }
 
     'download' {
-        if ([string]::IsNullOrWhiteSpace($Url)) {
-            throw 'download 操作需要提供 -Url 参数。'
+        $items = Resolve-DownloadItems -Urls $Url -BatchPath $BatchFile -DefaultName $Name -DefaultReferer $Referer
+        if ($items.Count -eq 0) {
+            throw 'download 操作需要提供 -Url 或有效的 -BatchFile。'
         }
         $null = Assert-Tool -ToolName 'ffmpeg' -WingetId 'Gyan.FFmpeg'
         if (-not (Test-Path -LiteralPath $OutputDir)) {
             $null = New-Item -ItemType Directory -Path $OutputDir -Force
         }
 
-        $isStreamManifest = $Url -match '\.(m3u8|mpd)(\?|$)'
-        if ($isStreamManifest) {
-            $null = Assert-Tool -ToolName 'N_m3u8DL-RE' -WingetId 'nilaoda.N_m3u8DL-RE'
-            $args = @($Url, '--save-dir', $OutputDir)
-            if ($Name) { $args += @('--save-name', $Name) }
-            if ($Referer) { $args += @('-H', "Referer: $Referer") }
-            Write-Host "[N_m3u8DL-RE] 开始下载流媒体到: $OutputDir" -ForegroundColor Cyan
-            & N_m3u8DL-RE @args
-            exit $LASTEXITCODE
+        $failed = 0
+        foreach ($item in $items) {
+            $code = Invoke-SingleDownload `
+                -TargetUrl $item.Url `
+                -ItemName $item.Name `
+                -ItemReferer $item.Referer `
+                -CookiePath $Cookies `
+                -DestDir $OutputDir `
+                -ForceMp4:$Mp4 `
+                -Overwrite:$Force
+            if ($code -ne 0) {
+                $failed++
+                Write-Warning "下载失败（退出码 $code）：$($item.Name) -> $($item.Url)"
+            }
         }
-        else {
-            $null = Assert-Tool -ToolName 'yt-dlp' -WingetId 'yt-dlp.yt-dlp'
-            $template = if ($Name) { "$Name.%(ext)s" } else { '%(title)s.%(ext)s' }
-            $outPattern = Join-Path $OutputDir $template
-            $args = @('-o', $outPattern)
-            if ($Referer) { $args += @('--referer', $Referer) }
-            if ($Cookies) { $args += @('--cookies', $Cookies) }
-            $args += $Url
-            Write-Host "[yt-dlp] 开始下载到: $OutputDir" -ForegroundColor Cyan
-            & yt-dlp @args
-            exit $LASTEXITCODE
+
+        if ($failed -gt 0) {
+            Write-Error "共 $($items.Count) 项，失败 $failed 项。"
+            exit 1
         }
+        exit 0
     }
 
     'clip' {

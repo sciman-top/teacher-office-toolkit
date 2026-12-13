@@ -55,7 +55,12 @@
   ```powershell
   pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action ppt-mp4 -InputFile "input.mkv"
   ```
-- **直接调用 `yt-dlp` / `N_m3u8DL-RE` 下载到统一目录**：
+- **直接调用 `yt-dlp` / `N_m3u8DL-RE` 下载到统一目录（支持 `-Mp4` 封装与批量清单）**：
   ```powershell
-  pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "视频或流URL" -Referer "页面URL" -Name "演示视频"
+  # 单条下载并直接无损封装为 MP4
+  pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "视频或流URL" -Referer "页面URL" -Name "演示视频" -Mp4
+
+  # 批量下载（支持 .json / .csv / 每行一条 URL 的 .txt 清单；已存在的 .mp4 自动跳过，加 -Force 覆盖）
+  # JSON 示例：[{"Url":"https://.../1.m3u8","Name":"实验课 第01集","Referer":"https://..."}]
+  pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -BatchFile ".\tasks.json" -OutputDir "$HOME\Downloads\Video\专题" -Mp4
   ```

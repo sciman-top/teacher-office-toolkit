@@ -13,9 +13,12 @@ param(
 
     [string[]]$Url,
     [string]$BatchFile,
+    [switch]$FromClipboard,
     [string]$Referer,
     [string]$Cookies,
+    [string]$CookiesFromBrowser,
     [string]$Name,
+    [int]$StartIndex = 1,
     [ValidateSet('Clean', 'Raw')]
     [string]$NameMode = 'Clean',
     [string]$OutputDir,
@@ -126,12 +129,36 @@ function Format-SeriesEpisodeName {
     return ('《{0}》第{1:D2}集' -f $trimmed, $Index)
 }
 
+function Add-LineUrlItems {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[PSCustomObject]]$Target,
+        [string[]]$Lines,
+        [string]$DefaultName,
+        [string]$DefaultReferer,
+        [int]$StartNum = 1
+    )
+    $valid = @($Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    $multi = ($valid.Count -gt 1) -or ($Target.Count -gt 0) -or ($StartNum -gt 1)
+    for ($i = 0; $i -lt $valid.Count; $i++) {
+        $itemName = if ($DefaultName) {
+            if ($multi) { Format-SeriesEpisodeName -BaseName $DefaultName -Index ($StartNum + $i) } else { $DefaultName }
+        } else { '' }
+        $Target.Add([PSCustomObject]@{
+            Url     = $valid[$i]
+            Name    = $itemName
+            Referer = $DefaultReferer
+        })
+    }
+}
+
 function Resolve-DownloadItems {
     param(
         [string[]]$Urls,
         [string]$BatchPath,
+        [switch]$UseClipboard,
         [string]$DefaultName,
-        [string]$DefaultReferer
+        [string]$DefaultReferer,
+        [int]$StartNum = 1
     )
     $items = [System.Collections.Generic.List[PSCustomObject]]::new()
 
@@ -164,35 +191,38 @@ function Resolve-DownloadItems {
         }
         else {
             $lines = Get-Content -LiteralPath $BatchPath -Encoding UTF8
-            $idx = 0
-            foreach ($line in $lines) {
-                $trimmed = $line.Trim()
-                if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
-                $idx++
-                $itemName = if ($DefaultName) { Format-SeriesEpisodeName -BaseName $DefaultName -Index $idx } else { '' }
-                $items.Add([PSCustomObject]@{
-                    Url     = $trimmed
-                    Name    = $itemName
-                    Referer = $DefaultReferer
-                })
+            Add-LineUrlItems -Target $items -Lines $lines -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum $StartNum
+        }
+    }
+
+    if ($UseClipboard) {
+        $clipText = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+        if (-not [string]::IsNullOrWhiteSpace($clipText)) {
+            $trimmedClip = $clipText.Trim()
+            if ($trimmedClip.StartsWith('[') -or $trimmedClip.StartsWith('{')) {
+                try {
+                    $clipJson = $trimmedClip | ConvertFrom-Json
+                    foreach ($entry in @($clipJson)) {
+                        if ([string]::IsNullOrWhiteSpace($entry.Url)) { continue }
+                        $items.Add([PSCustomObject]@{
+                            Url     = $entry.Url.Trim()
+                            Name    = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
+                            Referer = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                        })
+                    }
+                }
+                catch {
+                    Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
+                }
+            }
+            else {
+                Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
             }
         }
     }
 
     if ($Urls -and $Urls.Count -gt 0) {
-        $multi = ($Urls.Count -gt 1) -or ($items.Count -gt 0)
-        for ($i = 0; $i -lt $Urls.Count; $i++) {
-            $u = $Urls[$i]
-            if ([string]::IsNullOrWhiteSpace($u)) { continue }
-            $itemName = if ($DefaultName) {
-                if ($multi) { Format-SeriesEpisodeName -BaseName $DefaultName -Index ($i + 1) } else { $DefaultName }
-            } else { '' }
-            $items.Add([PSCustomObject]@{
-                Url     = $u.Trim()
-                Name    = $itemName
-                Referer = $DefaultReferer
-            })
-        }
+        Add-LineUrlItems -Target $items -Lines $Urls -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
     }
 
     return $items
@@ -205,6 +235,7 @@ function Invoke-SingleDownload {
         [ValidateSet('Clean', 'Raw')][string]$Mode = 'Clean',
         [string]$ItemReferer,
         [string]$CookiePath,
+        [string]$BrowserCookies,
         [Parameter(Mandatory = $true)][string]$DestDir,
         [switch]$ForceMp4,
         [switch]$Overwrite
@@ -237,6 +268,7 @@ function Invoke-SingleDownload {
         $dlArgs = @('-o', $outPattern)
         if ($ItemReferer) { $dlArgs += @('--referer', $ItemReferer) }
         if ($CookiePath) { $dlArgs += @('--cookies', $CookiePath) }
+        if ($BrowserCookies) { $dlArgs += @('--cookies-from-browser', $BrowserCookies) }
         if ($ForceMp4) { $dlArgs += @('--merge-output-format', 'mp4', '--remux-video', 'mp4') }
         $dlArgs += $TargetUrl
         Write-Host "[yt-dlp] 开始下载到: $DestDir ($safeName)" -ForegroundColor Cyan
@@ -270,9 +302,9 @@ switch ($Action) {
     }
 
     'download' {
-        $items = Resolve-DownloadItems -Urls $Url -BatchPath $BatchFile -DefaultName $Name -DefaultReferer $Referer
+        $items = Resolve-DownloadItems -Urls $Url -BatchPath $BatchFile -UseClipboard:$FromClipboard -DefaultName $Name -DefaultReferer $Referer -StartNum $StartIndex
         if ($items.Count -eq 0) {
-            throw 'download 操作需要提供 -Url 或有效的 -BatchFile。'
+            throw 'download 操作需要提供 -Url、-BatchFile 或 -FromClipboard（剪贴板中无有效 URL）。'
         }
         $resolvedOutputDir = Resolve-OutputDir -ExplicitDir $OutputDir
         $null = Assert-Tool -ToolName 'ffmpeg' -WingetId 'Gyan.FFmpeg'
@@ -289,6 +321,7 @@ switch ($Action) {
                 -Mode $NameMode `
                 -ItemReferer $item.Referer `
                 -CookiePath $Cookies `
+                -BrowserCookies $CookiesFromBrowser `
                 -DestDir $resolvedOutputDir `
                 -ForceMp4:$Mp4 `
                 -Overwrite:$Force

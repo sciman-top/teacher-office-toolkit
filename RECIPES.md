@@ -63,4 +63,10 @@
   # 批量下载（支持 .json / .csv / 每行一条 URL 的 .txt 清单；已存在的 .mp4 自动跳过，加 -Force 覆盖）
   # JSON 示例：[{"Url":"https://.../1.m3u8","Name":"《实验课》第01集","Referer":"https://..."}]
   pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -BatchFile ".\tasks.json" -Mp4
+
+  # 配合猫抓：在浏览器复制多条流地址到剪贴板后直接开下（支持 -StartIndex 指定续集起始编号）
+  pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -FromClipboard -Name "实验课" -StartIndex 7 -Referer "页面URL" -Mp4
+
+  # 需要登录态或基础浏览器会话校验的站点，直接复用本机浏览器 Cookie（如 edge / chrome）
+  pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "页面URL" -CookiesFromBrowser edge -Mp4
   ```

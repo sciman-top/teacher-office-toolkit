@@ -1,16 +1,19 @@
 ﻿<#
 .SYNOPSIS
-    猫抓（Cat-Catch）m3u8dlre: 自定义协议安全分发入口。
+    猫抓（Cat-Catch）m3u8dl: / m3u8dlre: 自定义协议统一安全分发与轻量队列入口。
 .DESCRIPTION
-    解析猫抓传入的 Base64 结构化参数（u=URL, t=标题, r=Referer, ua=User-Agent），
-    执行严格协议与防注入校验后，直接调用 media-helper.ps1 下载并无损封装为 MP4。
+    1. 同时兼容 m3u8dl: 与 m3u8dlre: 协议（及 Base64 结构化参数 / 整串 Base64）；
+    2. 执行严格协议与防注入校验，脱敏保护敏感令牌；
+    3. 基于 OS 文件独占锁实现轻量级多任务并发队列（默认最多 2 个同时下载，每任务 8 线程）与任务去重，无需常驻服务；
+    4. 复用 media-helper.ps1 执行下载、无损封装 MP4、重命名与临时文件清理。
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$Uri,
 
-    [switch]$DryRun
+    [switch]$DryRun,
+    [int]$MaxConcurrent = 0
 )
 
 Set-StrictMode -Version Latest
@@ -37,6 +40,20 @@ function Decode-Base64Param {
     }
 }
 
+function Get-RepoLocalConfig {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $cfgPath = Join-Path $repoRoot 'config.local.json'
+    if (Test-Path -LiteralPath $cfgPath) {
+        try {
+            return (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        }
+        catch {
+            return $null
+        }
+    }
+    return $null
+}
+
 function Write-ProtocolErrorLog {
     param([string]$Message)
     try {
@@ -49,14 +66,86 @@ function Write-ProtocolErrorLog {
         Add-Content -LiteralPath $logFile -Value "[$ts] $Message" -Encoding UTF8
     }
     catch {
-        # 忽略日志写入异常，避免掩盖主错误
+        # 忽略日志写入异常
     }
 }
 
+function Acquire-FileLock {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        return [System.IO.File]::Open(
+            $Path,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+    }
+    catch {
+        return $null
+    }
+}
+
+function Enter-DownloadSlot {
+    param(
+        [Parameter(Mandatory = $true)][string]$QueueDir,
+        [Parameter(Mandatory = $true)][int]$Limit
+    )
+    $waited = $false
+    while ($true) {
+        for ($s = 0; $s -lt $Limit; $s++) {
+            $slotPath = Join-Path $QueueDir "slot_$s.lock"
+            $stream = Acquire-FileLock -Path $slotPath
+            if ($null -ne $stream) {
+                return [PSCustomObject]@{
+                    SlotIndex = $s
+                    Stream    = $stream
+                }
+            }
+        }
+        if (-not $waited) {
+            Write-Host "[队列等待] 当前已有 $Limit 个下载任务运行中，等待空闲槽位..." -ForegroundColor Yellow
+            $waited = $true
+        }
+        Start-Sleep -Seconds 2
+    }
+}
+
+function Get-UrlFingerprint {
+    param([Parameter(Mandatory = $true)][string]$RawUrl)
+    $base = ($RawUrl -split '\?')[0]
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($base)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($bytes)
+        return ([BitConverter]::ToString($hash) -replace '-', '').Substring(0, 16).ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+$dedupStream = $null
+$slotHandle = $null
+
 try {
     $trimmedUri = $Uri.Trim()
-    if ($trimmedUri -notmatch '^m3u8dlre:(?://)?open\?(.*)$') {
-        throw '非法协议格式：仅接受 m3u8dlre:open?u=... 结构化调用。'
+    if ($trimmedUri -notmatch '^(m3u8dl|m3u8dlre):(?://)?(.*)$') {
+        throw '非法协议格式：仅接受 m3u8dl: 或 m3u8dlre: 协议调用。'
+    }
+
+    $scheme = $Matches[1].ToLowerInvariant()
+    $payload = $Matches[2].Trim()
+
+    # 兼容猫抓 G.m3u8dl == 1 时对整个参数做 Base64 编码的情况
+    if ($payload -notmatch '^open\?' -and $payload -match '^[A-Za-z0-9+/_=-]+$') {
+        $decodedPayload = Decode-Base64Param -Encoded $payload
+        if ($decodedPayload -match '^open\?') {
+            $payload = $decodedPayload
+        }
+    }
+
+    if ($payload -notmatch '^open\?(.*)$') {
+        throw '非法协议载荷：仅接受 open?u=... 结构化参数，不接受任意命令行参数。'
     }
 
     $query = $Matches[1]
@@ -92,22 +181,60 @@ try {
         throw "未找到核心脚本：$helperPath"
     }
 
+    $cfg = Get-RepoLocalConfig
+    $slotLimit = if ($MaxConcurrent -gt 0) {
+        $MaxConcurrent
+    } elseif ($cfg -and $cfg.PSObject.Properties['MaxConcurrentDownloads'] -and [int]$cfg.MaxConcurrentDownloads -gt 0) {
+        [int]$cfg.MaxConcurrentDownloads
+    } else {
+        2
+    }
+    $threads = if ($cfg -and $cfg.PSObject.Properties['ThreadCount'] -and [int]$cfg.ThreadCount -gt 0) {
+        [int]$cfg.ThreadCount
+    } else {
+        8
+    }
+
+    $fingerprint = Get-UrlFingerprint -RawUrl $targetUrl
+
     if ($DryRun) {
         $maskedUrl = $targetUrl -replace '(?i)([?&](?:auth_key|token|sig|signature|key|expires|cookie|session)=)[^&]+', '$1***'
         [PSCustomObject]@{
-            Url       = $maskedUrl
-            Title     = $title
-            Referer   = $referer
-            HasUA     = [bool]$userAgent
-            Helper    = $helperPath
+            Scheme        = $scheme
+            Url           = $maskedUrl
+            Title         = $title
+            Referer       = $referer
+            HasUA         = [bool]$userAgent
+            Fingerprint   = $fingerprint
+            MaxConcurrent = $slotLimit
+            ThreadCount   = $threads
+            Helper        = $helperPath
         } | Format-List
         exit 0
     }
 
+    $queueDir = Join-Path $env:LOCALAPPDATA 'TeacherToolkitMedia\queue'
+    if (-not (Test-Path -LiteralPath $queueDir)) {
+        $null = New-Item -ItemType Directory -Path $queueDir -Force
+    }
+
+    # 任务去重锁：同一 URL 指纹若已在下载/排队，则直接跳过
+    $dedupPath = Join-Path $queueDir "task_$fingerprint.lock"
+    $dedupStream = Acquire-FileLock -Path $dedupPath
+    if ($null -eq $dedupStream) {
+        Write-Host "[去重跳过] 相同媒体任务已在队列或下载中（指纹 $fingerprint）。" -ForegroundColor Yellow
+        exit 0
+    }
+
+    # 抢占并发槽位（默认最多 2 个同时下载）
+    $slotHandle = Enter-DownloadSlot -QueueDir $queueDir -Limit $slotLimit
+    Write-Host "[队列就绪] 协议=$scheme | 槽位=$($slotHandle.SlotIndex + 1)/$slotLimit | 线程=$threads" -ForegroundColor DarkCyan
+
     $invokeParams = @{
-        Action = 'download'
-        Url    = $targetUrl
-        Mp4    = $true
+        Action      = 'download'
+        Url         = $targetUrl
+        ThreadCount = $threads
+        Mp4         = $true
     }
     if ($title) { $invokeParams['Name'] = $title }
     if ($referer) { $invokeParams['Referer'] = $referer }
@@ -129,4 +256,12 @@ catch {
         $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
     }
     exit 1
+}
+finally {
+    if ($null -ne $slotHandle -and $null -ne $slotHandle.Stream) {
+        $slotHandle.Stream.Dispose()
+    }
+    if ($null -ne $dedupStream) {
+        $dedupStream.Dispose()
+    }
 }

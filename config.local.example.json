@@ -1,3 +1,5 @@
 {
-  "OutputDir": "D:\\Media\\TeacherToolkitMedia"
+  "OutputDir": "D:\\Desktop\\TeacherToolkitMedia",
+  "MaxConcurrentDownloads": 2,
+  "ThreadCount": 8
 }

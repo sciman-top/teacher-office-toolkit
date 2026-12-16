@@ -71,13 +71,22 @@
   pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "页面URL" -CookiesFromBrowser edge -Mp4
   ```
 
-- **猫抓（Cat-Catch）一键调用本地下载（`m3u8dlre:` 用户级协议）**：
-  1. 注册当前用户协议（无需管理员权限，自动备份）：
+- **猫抓（Cat-Catch）一键单选/多选批量调用本地下载（`m3u8dl:` + `m3u8dlre:` 双协议 + 2 并发队列）**：
+  1. 注册当前用户双协议（无需管理员权限，自动备份）：
      ```powershell
      pwsh -NoProfile -File .\scripts\register-protocol.ps1 -Action install
      # 卸载 / 查看状态 / 恢复：-Action uninstall | status | restore
      ```
-  2. 打开 **猫抓设置 → 调用程序 → 开启“调用本地程序”**，在 **参数设置** 粘贴：
-     ```text
-     m3u8dlre:open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
-     ```
+  2. **多选批量下载（`m3u8dl:`，猫抓底部“下载”按钮）**：
+     - 在猫抓设置中**关闭 Aria2 RPC**（`popup.js` 中 Aria2 RPC 会抢占 `m3u8dl` 优先级）；
+     - 将 **m3u8dl 自定义协议** 设为 **`N_m3u8DL-RE`**，在 **参数设置** 粘贴：
+       ```text
+       open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
+       ```
+     - 若单条参数总长接近 Chrome `2046` 字符上限，可精简为 `open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}`。
+  3. **单条“调用”图标（`m3u8dlre:`）**：
+     - 打开 **猫抓设置 → 调用程序 → 开启“调用本地程序”**，在 **参数设置** 粘贴：
+       ```text
+       m3u8dlre:open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
+       ```
+  4. **队列与并发**：默认最多同时下载 `2` 个视频、每任务 `8` 线程（可在 `config.local.json` 中通过 `MaxConcurrentDownloads` / `ThreadCount` 调整），自动去重并无损封装为 MP4。

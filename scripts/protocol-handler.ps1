@@ -229,6 +229,7 @@ try {
     # 抢占并发槽位（默认最多 2 个同时下载）
     $slotHandle = Enter-DownloadSlot -QueueDir $queueDir -Limit $slotLimit
     Write-Host "[队列就绪] 协议=$scheme | 槽位=$($slotHandle.SlotIndex + 1)/$slotLimit | 线程=$threads" -ForegroundColor DarkCyan
+    $maskedForLog = $targetUrl -replace '(?i)([?&](?:auth_key|token|sig|signature|key|expires|cookie|session)=)[^&]+', '$1***'
 
     $invokeParams = @{
         Action      = 'download'
@@ -243,17 +244,17 @@ try {
     & $helperPath @invokeParams
     $exitCode = [int]$LASTEXITCODE
     if ($exitCode -ne 0) {
-        throw "media-helper.ps1 返回非零退出码：$exitCode"
+        throw "media-helper.ps1 返回非零退出码：$exitCode | Url=$maskedForLog | Referer=$referer | Title=$title"
     }
     exit 0
 }
 catch {
     $errMsg = $_.Exception.Message
     Write-ProtocolErrorLog -Message $errMsg
-    Write-Error $errMsg
+    Write-Host "`n[错误] $errMsg" -ForegroundColor Red
+    Write-Host "[日志] %LOCALAPPDATA%\TeacherToolkitMedia\logs\protocol-error.log" -ForegroundColor Yellow
     if (-not $DryRun) {
-        Write-Host "`n按任意键关闭窗口..." -ForegroundColor Yellow
-        $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+        $null = Read-Host "`n按回车键关闭窗口"
     }
     exit 1
 }

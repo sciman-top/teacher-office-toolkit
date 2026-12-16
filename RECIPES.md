@@ -70,3 +70,14 @@
   # 需要登录态或基础浏览器会话校验的站点，直接复用本机浏览器 Cookie（如 edge / chrome）
   pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "页面URL" -CookiesFromBrowser edge -Mp4
   ```
+
+- **猫抓（Cat-Catch）一键调用本地下载（`m3u8dlre:` 用户级协议）**：
+  1. 注册当前用户协议（无需管理员权限，自动备份）：
+     ```powershell
+     pwsh -NoProfile -File .\scripts\register-protocol.ps1 -Action install
+     # 卸载 / 查看状态 / 恢复：-Action uninstall | status | restore
+     ```
+  2. 打开 **猫抓设置 → 调用程序 → 开启“调用本地程序”**，在 **参数设置** 粘贴：
+     ```text
+     m3u8dlre:open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
+     ```

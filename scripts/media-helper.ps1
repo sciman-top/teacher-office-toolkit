@@ -15,8 +15,10 @@ param(
     [string]$BatchFile,
     [switch]$FromClipboard,
     [string]$Referer,
+    [string]$UserAgent,
     [string]$Cookies,
     [string]$CookiesFromBrowser,
+    [int]$ThreadCount = 8,
     [string]$Name,
     [int]$StartIndex = 1,
     [ValidateSet('Clean', 'Raw')]
@@ -110,11 +112,20 @@ function Get-SafeFileName {
             $null = $sb.Append($ch)
         }
     }
-    $cleaned = ($sb.ToString() -replace '\s{2,}', ' ').Trim().TrimEnd('.')
+    $cleaned = ($sb.ToString() -replace '\.\.+', '_' -replace '\s{2,}', ' ').Trim().TrimEnd('.')
+    if ($cleaned.Length -gt 120) {
+        $cleaned = $cleaned.Substring(0, 120).Trim().TrimEnd('.')
+    }
     if ([string]::IsNullOrWhiteSpace($cleaned)) {
         return $Fallback
     }
     return $cleaned
+}
+
+function Protect-LogUrl {
+    param([string]$RawUrl)
+    if ([string]::IsNullOrWhiteSpace($RawUrl)) { return '' }
+    return ($RawUrl -replace '(?i)([?&](?:auth_key|token|sig|signature|key|expires|cookie|session)=)[^&]+', '$1***')
 }
 
 function Format-SeriesEpisodeName {
@@ -234,12 +245,18 @@ function Invoke-SingleDownload {
         [string]$ItemName,
         [ValidateSet('Clean', 'Raw')][string]$Mode = 'Clean',
         [string]$ItemReferer,
+        [string]$ItemUserAgent,
         [string]$CookiePath,
         [string]$BrowserCookies,
+        [int]$Workers = 8,
         [Parameter(Mandatory = $true)][string]$DestDir,
         [switch]$ForceMp4,
         [switch]$Overwrite
     )
+
+    if ($TargetUrl -notmatch '^https?://') {
+        throw "拒绝非 HTTP/HTTPS 地址：$(Protect-LogUrl -RawUrl $TargetUrl)"
+    }
 
     $safeName = Get-SafeFileName -RawName $ItemName -Mode $Mode
     if ($ForceMp4 -and $safeName -and -not $Overwrite) {
@@ -253,9 +270,10 @@ function Invoke-SingleDownload {
     $isStreamManifest = $TargetUrl -match '\.(m3u8|mpd)(\?|$)'
     if ($isStreamManifest) {
         $null = Assert-Tool -ToolName 'N_m3u8DL-RE' -WingetId 'nilaoda.N_m3u8DL-RE'
-        $dlArgs = @($TargetUrl, '--save-dir', $DestDir, '--auto-select')
+        $dlArgs = @($TargetUrl, '--save-dir', $DestDir, '--auto-select', '--thread-count', "$Workers", '--download-retry-count', '5')
         if ($safeName) { $dlArgs += @('--save-name', $safeName) }
         if ($ItemReferer) { $dlArgs += @('-H', "Referer: $ItemReferer") }
+        if ($ItemUserAgent) { $dlArgs += @('-H', "User-Agent: $ItemUserAgent") }
         if ($ForceMp4) { $dlArgs += @('-M', 'format=mp4') }
         Write-Host "[N_m3u8DL-RE] 开始下载流媒体到: $DestDir ($safeName)" -ForegroundColor Cyan
         & N_m3u8DL-RE @dlArgs | Out-Host
@@ -267,6 +285,7 @@ function Invoke-SingleDownload {
         $outPattern = Join-Path $DestDir $template
         $dlArgs = @('-o', $outPattern)
         if ($ItemReferer) { $dlArgs += @('--referer', $ItemReferer) }
+        if ($ItemUserAgent) { $dlArgs += @('--user-agent', $ItemUserAgent) }
         if ($CookiePath) { $dlArgs += @('--cookies', $CookiePath) }
         if ($BrowserCookies) { $dlArgs += @('--cookies-from-browser', $BrowserCookies) }
         if ($ForceMp4) { $dlArgs += @('--merge-output-format', 'mp4', '--remux-video', 'mp4') }
@@ -320,14 +339,16 @@ switch ($Action) {
                 -ItemName $item.Name `
                 -Mode $NameMode `
                 -ItemReferer $item.Referer `
+                -ItemUserAgent $UserAgent `
                 -CookiePath $Cookies `
                 -BrowserCookies $CookiesFromBrowser `
+                -Workers $ThreadCount `
                 -DestDir $resolvedOutputDir `
                 -ForceMp4:$Mp4 `
                 -Overwrite:$Force
             if ($code -ne 0) {
                 $failed++
-                Write-Warning "下载失败（退出码 $code）：$($item.Name) -> $($item.Url)"
+                Write-Warning "下载失败（退出码 $code）：$($item.Name) -> $(Protect-LogUrl -RawUrl $item.Url)"
             }
         }
 

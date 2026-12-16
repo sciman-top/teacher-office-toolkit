@@ -270,7 +270,11 @@ function Invoke-SingleDownload {
     $isStreamManifest = $TargetUrl -match '\.(m3u8|mpd)(\?|$)'
     if ($isStreamManifest) {
         $null = Assert-Tool -ToolName 'N_m3u8DL-RE' -WingetId 'nilaoda.N_m3u8DL-RE'
-        $dlArgs = @($TargetUrl, '--save-dir', $DestDir, '--auto-select', '--thread-count', "$Workers", '--download-retry-count', '5')
+        $tmpDir = Join-Path $env:LOCALAPPDATA 'TeacherToolkitMedia\tmp'
+        if (-not (Test-Path -LiteralPath $tmpDir)) {
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+        }
+        $dlArgs = @($TargetUrl, '--save-dir', $DestDir, '--tmp-dir', $tmpDir, '--auto-select', '--thread-count', "$Workers", '--download-retry-count', '5')
         if ($safeName) { $dlArgs += @('--save-name', $safeName) }
         if ($ItemReferer) { $dlArgs += @('-H', "Referer: $ItemReferer") }
         if ($ItemUserAgent) { $dlArgs += @('-H', "User-Agent: $ItemUserAgent") }

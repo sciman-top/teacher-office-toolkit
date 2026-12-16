@@ -19,6 +19,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Chrome 唤起外部协议时默认 CWD 为 C:\Windows\System32，立即切到可写临时目录
+if ($env:TEMP -and (Test-Path -LiteralPath $env:TEMP)) {
+    Set-Location -LiteralPath $env:TEMP
+}
+
 function Decode-Base64Param {
     param([string]$Encoded)
     if ([string]::IsNullOrWhiteSpace($Encoded)) {

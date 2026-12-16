@@ -101,6 +101,10 @@ function Get-SafeFileName {
     $working = $RawName
     if ($Mode -eq 'Clean') {
         $working = $working -replace '\s*-\s*[^-]*(?:在线观看|免费观看|高清完整版|成人短剧).*$', ''
+        if ($working -match '^《([^》]+)》\s*第(\d+)集') {
+            $epNum = [int]$Matches[2]
+            $working = ('《{0}》第{1:D2}集' -f $Matches[1], $epNum)
+        }
     }
     $invalidChars = [IO.Path]::GetInvalidFileNameChars()
     $sb = [System.Text.StringBuilder]::new()

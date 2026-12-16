@@ -32,7 +32,13 @@
 
 ## 快速开始
 
-### 1. 检查本机依赖
+### 1. 一键环境对齐（新电脑 / 多机拉取同步后推荐）
+```powershell
+# 自动检查工具链、注册当前电脑协议与 Ctrl+Alt+D 快捷键（加 -InstallMissing 可自动安装缺失的 winget 工具）
+pwsh -NoProfile -File .\scripts\setup.ps1 -InstallMissing
+```
+
+### 2. 单独检查本机依赖
 ```powershell
 pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action check
 ```

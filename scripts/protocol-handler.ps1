@@ -194,6 +194,22 @@ try {
     } else {
         2
     }
+    $baseOutputDir = if ($cfg -and $cfg.PSObject.Properties['OutputDir'] -and -not [string]::IsNullOrWhiteSpace($cfg.OutputDir)) {
+        $cfg.OutputDir.Trim()
+    } else {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if ([string]::IsNullOrWhiteSpace($desktop)) { $desktop = Join-Path $HOME 'Desktop' }
+        Join-Path $desktop 'TeacherToolkitMedia'
+    }
+
+    $targetOutputDir = $baseOutputDir
+    if ($title -match '^《([^》]+)》') {
+        $seriesFolder = ($Matches[1] -replace '[<>:"/\\|?*\x00-\x1F]', '_').Trim()
+        if (-not [string]::IsNullOrWhiteSpace($seriesFolder)) {
+            $targetOutputDir = Join-Path $baseOutputDir $seriesFolder
+        }
+    }
+
     $threads = if ($cfg -and $cfg.PSObject.Properties['ThreadCount'] -and [int]$cfg.ThreadCount -gt 0) {
         [int]$cfg.ThreadCount
     } else {
@@ -208,6 +224,7 @@ try {
             Scheme        = $scheme
             Url           = $maskedUrl
             Title         = $title
+            OutputDir     = $targetOutputDir
             Referer       = $referer
             HasUA         = [bool]$userAgent
             Fingerprint   = $fingerprint
@@ -236,13 +253,30 @@ try {
     Write-Host "[队列就绪] 协议=$scheme | 槽位=$($slotHandle.SlotIndex + 1)/$slotLimit | 线程=$threads" -ForegroundColor DarkCyan
     $maskedForLog = $targetUrl -replace '(?i)([?&](?:auth_key|token|sig|signature|key|expires|cookie|session)=)[^&]+', '$1***'
 
+    # 若同目录下已存在同名 mp4 且不是当前 URL 指纹，则追加短指纹避免同页多集被误跳过
+    $effectiveTitle = $title
+    if ($effectiveTitle -and (Test-Path -LiteralPath $targetOutputDir)) {
+        $cleanPreview = ($effectiveTitle -replace '\s*-\s*[^-]*(?:在线观看|免费观看|高清完整版|成人短剧).*$', '' -replace '[<>:"/\\|?*\x00-\x1F]', '_').Trim()
+        if ($cleanPreview.Length -gt 120) { $cleanPreview = $cleanPreview.Substring(0, 120).Trim() }
+        $candidateMp4 = Join-Path $targetOutputDir "$cleanPreview.mp4"
+        $doneIndexFile = Join-Path $queueDir 'done_fingerprints.tsv'
+        $isSameUrlDone = $false
+        if (Test-Path -LiteralPath $doneIndexFile) {
+            $isSameUrlDone = [bool](Select-String -LiteralPath $doneIndexFile -SimpleMatch "$fingerprint`t" -Quiet)
+        }
+        if ((Test-Path -LiteralPath $candidateMp4) -and -not $isSameUrlDone) {
+            $effectiveTitle = "$cleanPreview [$($fingerprint.Substring(0,6))]"
+        }
+    }
+
     $invokeParams = @{
         Action      = 'download'
         Url         = $targetUrl
+        OutputDir   = $targetOutputDir
         ThreadCount = $threads
         Mp4         = $true
     }
-    if ($title) { $invokeParams['Name'] = $title }
+    if ($effectiveTitle) { $invokeParams['Name'] = $effectiveTitle }
     if ($referer) { $invokeParams['Referer'] = $referer }
     if ($userAgent) { $invokeParams['UserAgent'] = $userAgent }
 
@@ -251,6 +285,8 @@ try {
     if ($exitCode -ne 0) {
         throw "media-helper.ps1 返回非零退出码：$exitCode | Url=$maskedForLog | Referer=$referer | Title=$title"
     }
+    $doneIndexPath = Join-Path $queueDir 'done_fingerprints.tsv'
+    Add-Content -LiteralPath $doneIndexPath -Value "$fingerprint`t$effectiveTitle" -Encoding UTF8
     exit 0
 }
 catch {

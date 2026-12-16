@@ -2,7 +2,7 @@
 .SYNOPSIS
     教师日常媒体素材采集与课堂兼容处理薄封装脚本（仅限非 DRM 公开/授权资料）。
 .DESCRIPTION
-    协调调用本机 yt-dlp、N_m3u8DL-RE 与 ffmpeg，支持环境检测、单条/批量音视频下载、片段裁剪与 PPT 兼容转码。
+    协调调用本机 yt-dlp、N_m3u8DL-RE 与 ffmpeg，支持环境检测、单条/批量音视频下载（含猫抓 tkv1 结构化剪贴板）、片段裁剪与 PPT 兼容转码。
     输出目录优先级：命令行 -OutputDir > 环境变量 TEACHER_TOOLKIT_OUTPUT > 仓库根 config.local.json > Desktop\TeacherToolkitMedia。
 #>
 [CmdletBinding()]
@@ -37,6 +37,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'common.ps1')
+
 function Sync-SessionPath {
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -59,79 +61,6 @@ function Assert-Tool {
     return $cmd.Source
 }
 
-function Resolve-OutputDir {
-    param(
-        [string]$ExplicitDir
-    )
-    if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
-        return $ExplicitDir
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:TEACHER_TOOLKIT_OUTPUT)) {
-        return $env:TEACHER_TOOLKIT_OUTPUT.Trim()
-    }
-    $repoRoot = Split-Path -Parent $PSScriptRoot
-    $localConfigPath = Join-Path $repoRoot 'config.local.json'
-    if (Test-Path -LiteralPath $localConfigPath) {
-        try {
-            $cfg = Get-Content -LiteralPath $localConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($cfg.PSObject.Properties['OutputDir'] -and -not [string]::IsNullOrWhiteSpace($cfg.OutputDir)) {
-                return $cfg.OutputDir.Trim()
-            }
-        }
-        catch {
-            Write-Warning "读取本地配置失败，将回退默认输出目录：$localConfigPath"
-        }
-    }
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    if ([string]::IsNullOrWhiteSpace($desktop)) {
-        $desktop = Join-Path $HOME 'Desktop'
-    }
-    return (Join-Path $desktop 'TeacherToolkitMedia')
-}
-
-function Get-SafeFileName {
-    param(
-        [string]$RawName,
-        [ValidateSet('Clean', 'Raw')][string]$Mode = 'Clean',
-        [string]$Fallback = ''
-    )
-    if ([string]::IsNullOrWhiteSpace($RawName)) {
-        return $Fallback
-    }
-    $working = $RawName
-    if ($Mode -eq 'Clean') {
-        $working = $working -replace '\s*-\s*[^-]*(?:在线观看|免费观看|高清完整版|成人短剧).*$', ''
-        if ($working -match '^《([^》]+)》\s*第(\d+)集') {
-            $epNum = [int]$Matches[2]
-            $working = ('《{0}》第{1:D2}集' -f $Matches[1], $epNum)
-        }
-    }
-    $invalidChars = [IO.Path]::GetInvalidFileNameChars()
-    $sb = [System.Text.StringBuilder]::new()
-    foreach ($ch in $working.ToCharArray()) {
-        if ($invalidChars -contains $ch) {
-            $null = $sb.Append('_')
-        }
-        else {
-            $null = $sb.Append($ch)
-        }
-    }
-    $cleaned = ($sb.ToString() -replace '\.\.+', '_' -replace '\s{2,}', ' ').Trim().TrimEnd('.')
-    if ($cleaned.Length -gt 120) {
-        $cleaned = $cleaned.Substring(0, 120).Trim().TrimEnd('.')
-    }
-    if ([string]::IsNullOrWhiteSpace($cleaned)) {
-        return $Fallback
-    }
-    return $cleaned
-}
-
-function Protect-LogUrl {
-    param([string]$RawUrl)
-    if ([string]::IsNullOrWhiteSpace($RawUrl)) { return '' }
-    return ($RawUrl -replace '(?i)([?&](?:auth_key|token|sig|signature|key|expires|cookie|session)=)[^&]+', '$1***')
-}
-
 function Format-SeriesEpisodeName {
     param(
         [Parameter(Mandatory = $true)][string]$BaseName,
@@ -150,19 +79,46 @@ function Add-LineUrlItems {
         [string[]]$Lines,
         [string]$DefaultName,
         [string]$DefaultReferer,
+        [string]$DefaultUserAgent,
         [int]$StartNum = 1
     )
     $valid = @($Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
-    $multi = ($valid.Count -gt 1) -or ($Target.Count -gt 0) -or ($StartNum -gt 1)
-    for ($i = 0; $i -lt $valid.Count; $i++) {
-        $itemName = if ($DefaultName) {
-            if ($multi) { Format-SeriesEpisodeName -BaseName $DefaultName -Index ($StartNum + $i) } else { $DefaultName }
-        } else { '' }
-        $Target.Add([PSCustomObject]@{
-            Url     = $valid[$i]
-            Name    = $itemName
-            Referer = $DefaultReferer
-        })
+    $plainCount = @($valid | Where-Object { $_ -notmatch '^(?:tkv1:|m3u8dl:|m3u8dlre:|open\?)' }).Count
+    $multiPlain = ($plainCount -gt 1) -or ($StartNum -gt 1)
+    $plainIdx = 0
+
+    foreach ($line in $valid) {
+        if ($line -match '^(?:tkv1:|m3u8dl:|m3u8dlre:|open\?)') {
+            try {
+                $parsed = ConvertFrom-StructuredPayload -InputLine $line
+                $Target.Add([PSCustomObject]@{
+                    Url          = $parsed.Url
+                    Name         = $parsed.Title
+                    Referer      = if ($parsed.Referer) { $parsed.Referer } else { $DefaultReferer }
+                    UserAgent    = if ($parsed.UserAgent) { $parsed.UserAgent } else { $DefaultUserAgent }
+                    IsStructured = $true
+                })
+            }
+            catch {
+                Write-Warning "已跳过无效结构化条目：$($_.Exception.Message)"
+            }
+        }
+        elseif ($line -match '^https?://') {
+            $itemName = if ($DefaultName) {
+                if ($multiPlain) { Format-SeriesEpisodeName -BaseName $DefaultName -Index ($StartNum + $plainIdx) } else { $DefaultName }
+            } else { '' }
+            $plainIdx++
+            $Target.Add([PSCustomObject]@{
+                Url          = $line
+                Name         = $itemName
+                Referer      = $DefaultReferer
+                UserAgent    = $DefaultUserAgent
+                IsStructured = $false
+            })
+        }
+        else {
+            Write-Warning "已忽略非 HTTP/HTTPS 行：$line"
+        }
     }
 }
 
@@ -173,6 +129,7 @@ function Resolve-DownloadItems {
         [switch]$UseClipboard,
         [string]$DefaultName,
         [string]$DefaultReferer,
+        [string]$DefaultUserAgent,
         [int]$StartNum = 1
     )
     $items = [System.Collections.Generic.List[PSCustomObject]]::new()
@@ -187,9 +144,11 @@ function Resolve-DownloadItems {
             foreach ($entry in @($raw)) {
                 if ([string]::IsNullOrWhiteSpace($entry.Url)) { continue }
                 $items.Add([PSCustomObject]@{
-                    Url     = $entry.Url.Trim()
-                    Name    = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
-                    Referer = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                    Url          = $entry.Url.Trim()
+                    Name         = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
+                    Referer      = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                    UserAgent    = if ($entry.PSObject.Properties['UserAgent'] -and $entry.UserAgent) { [string]$entry.UserAgent } else { $DefaultUserAgent }
+                    IsStructured = $true
                 })
             }
         }
@@ -198,15 +157,17 @@ function Resolve-DownloadItems {
             foreach ($row in $rows) {
                 if ([string]::IsNullOrWhiteSpace($row.Url)) { continue }
                 $items.Add([PSCustomObject]@{
-                    Url     = $row.Url.Trim()
-                    Name    = if ($row.PSObject.Properties['Name']) { [string]$row.Name } else { '' }
-                    Referer = if ($row.PSObject.Properties['Referer'] -and $row.Referer) { [string]$row.Referer } else { $DefaultReferer }
+                    Url          = $row.Url.Trim()
+                    Name         = if ($row.PSObject.Properties['Name']) { [string]$row.Name } else { '' }
+                    Referer      = if ($row.PSObject.Properties['Referer'] -and $row.Referer) { [string]$row.Referer } else { $DefaultReferer }
+                    UserAgent    = if ($row.PSObject.Properties['UserAgent'] -and $row.UserAgent) { [string]$row.UserAgent } else { $DefaultUserAgent }
+                    IsStructured = $true
                 })
             }
         }
         else {
             $lines = Get-Content -LiteralPath $BatchPath -Encoding UTF8
-            Add-LineUrlItems -Target $items -Lines $lines -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum $StartNum
+            Add-LineUrlItems -Target $items -Lines $lines -DefaultName $DefaultName -DefaultReferer $DefaultReferer -DefaultUserAgent $DefaultUserAgent -StartNum $StartNum
         }
     }
 
@@ -220,27 +181,42 @@ function Resolve-DownloadItems {
                     foreach ($entry in @($clipJson)) {
                         if ([string]::IsNullOrWhiteSpace($entry.Url)) { continue }
                         $items.Add([PSCustomObject]@{
-                            Url     = $entry.Url.Trim()
-                            Name    = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
-                            Referer = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                            Url          = $entry.Url.Trim()
+                            Name         = if ($entry.PSObject.Properties['Name']) { [string]$entry.Name } else { '' }
+                            Referer      = if ($entry.PSObject.Properties['Referer'] -and $entry.Referer) { [string]$entry.Referer } else { $DefaultReferer }
+                            UserAgent    = if ($entry.PSObject.Properties['UserAgent'] -and $entry.UserAgent) { [string]$entry.UserAgent } else { $DefaultUserAgent }
+                            IsStructured = $true
                         })
                     }
                 }
                 catch {
-                    Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
+                    Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -DefaultUserAgent $DefaultUserAgent -StartNum ($StartNum + $items.Count)
                 }
             }
             else {
-                Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
+                Add-LineUrlItems -Target $items -Lines ($clipText -split "`r?`n") -DefaultName $DefaultName -DefaultReferer $DefaultReferer -DefaultUserAgent $DefaultUserAgent -StartNum ($StartNum + $items.Count)
             }
         }
     }
 
     if ($Urls -and $Urls.Count -gt 0) {
-        Add-LineUrlItems -Target $items -Lines $Urls -DefaultName $DefaultName -DefaultReferer $DefaultReferer -StartNum ($StartNum + $items.Count)
+        Add-LineUrlItems -Target $items -Lines $Urls -DefaultName $DefaultName -DefaultReferer $DefaultReferer -DefaultUserAgent $DefaultUserAgent -StartNum ($StartNum + $items.Count)
     }
 
-    return $items
+    # 按 URL 指纹去重
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $deduped = [System.Collections.Generic.List[PSCustomObject]]::new()
+    foreach ($it in $items) {
+        $fp = Get-UrlFingerprint -RawUrl $it.Url
+        if ($seen.Add($fp)) {
+            $deduped.Add($it)
+        }
+        else {
+            Write-Host "[批内去重] 已跳过重复媒体：$(Protect-LogUrl -RawUrl $it.Url)" -ForegroundColor Yellow
+        }
+    }
+
+    return $deduped
 }
 
 function Invoke-SingleDownload {
@@ -262,12 +238,36 @@ function Invoke-SingleDownload {
         throw "拒绝非 HTTP/HTTPS 地址：$(Protect-LogUrl -RawUrl $TargetUrl)"
     }
 
+    if (-not (Test-Path -LiteralPath $DestDir)) {
+        $null = New-Item -ItemType Directory -Path $DestDir -Force
+    }
+
+    $fp = Get-UrlFingerprint -RawUrl $TargetUrl
+    $queueDir = Join-Path $env:LOCALAPPDATA 'TeacherToolkitMedia\queue'
+    if (-not (Test-Path -LiteralPath $queueDir)) {
+        $null = New-Item -ItemType Directory -Path $queueDir -Force
+    }
+    $doneIndexFile = Join-Path $queueDir 'done_fingerprints.tsv'
+
     $safeName = Get-SafeFileName -RawName $ItemName -Mode $Mode
     if ($ForceMp4 -and $safeName -and -not $Overwrite) {
         $expectedMp4 = Join-Path $DestDir "$safeName.mp4"
         if ((Test-Path -LiteralPath $expectedMp4) -and ((Get-Item -LiteralPath $expectedMp4).Length -gt 0)) {
-            Write-Host "[跳过] 目标文件已存在：$expectedMp4" -ForegroundColor Yellow
-            return 0
+            $isSameUrlDone = $false
+            if (Test-Path -LiteralPath $doneIndexFile) {
+                $isSameUrlDone = [bool](Select-String -LiteralPath $doneIndexFile -SimpleMatch "$fp`t" -Quiet)
+            }
+            if ($isSameUrlDone -or -not $ItemName) {
+                Write-Host "[跳过] 目标文件已存在：$expectedMp4" -ForegroundColor Yellow
+                return 0
+            }
+            # 若存在同名文件但非同一 URL 指纹（且来自外部结构化采集），检查是否同一天同片重复，如用户显式命名则跳过
+            $safeName = "$safeName [$($fp.Substring(0,6))]"
+            $expectedWithFp = Join-Path $DestDir "$safeName.mp4"
+            if ((Test-Path -LiteralPath $expectedWithFp) -and ((Get-Item -LiteralPath $expectedWithFp).Length -gt 0)) {
+                Write-Host "[跳过] 目标文件已存在：$expectedWithFp" -ForegroundColor Yellow
+                return 0
+            }
         }
     }
 
@@ -285,7 +285,7 @@ function Invoke-SingleDownload {
         if ($ForceMp4) { $dlArgs += @('-M', 'format=mp4') }
         Write-Host "[N_m3u8DL-RE] 开始下载流媒体到: $DestDir ($safeName)" -ForegroundColor Cyan
         & N_m3u8DL-RE @dlArgs | Out-Host
-        return [int]$LASTEXITCODE
+        $code = [int]$LASTEXITCODE
     }
     else {
         $null = Assert-Tool -ToolName 'yt-dlp' -WingetId 'yt-dlp.yt-dlp'
@@ -300,8 +300,13 @@ function Invoke-SingleDownload {
         $dlArgs += $TargetUrl
         Write-Host "[yt-dlp] 开始下载到: $DestDir ($safeName)" -ForegroundColor Cyan
         & yt-dlp @dlArgs | Out-Host
-        return [int]$LASTEXITCODE
+        $code = [int]$LASTEXITCODE
     }
+
+    if ($code -eq 0) {
+        Add-Content -LiteralPath $doneIndexFile -Value "$fp`t$safeName" -Encoding UTF8
+    }
+    return $code
 }
 
 switch ($Action) {
@@ -329,29 +334,33 @@ switch ($Action) {
     }
 
     'download' {
-        $items = Resolve-DownloadItems -Urls $Url -BatchPath $BatchFile -UseClipboard:$FromClipboard -DefaultName $Name -DefaultReferer $Referer -StartNum $StartIndex
+        $items = Resolve-DownloadItems -Urls $Url -BatchPath $BatchFile -UseClipboard:$FromClipboard -DefaultName $Name -DefaultReferer $Referer -DefaultUserAgent $UserAgent -StartNum $StartIndex
         if ($items.Count -eq 0) {
             throw 'download 操作需要提供 -Url、-BatchFile 或 -FromClipboard（剪贴板中无有效 URL）。'
         }
-        $resolvedOutputDir = Resolve-OutputDir -ExplicitDir $OutputDir
+        $baseOutputDir = Resolve-BaseOutputDir -ExplicitDir $OutputDir
         $null = Assert-Tool -ToolName 'ffmpeg' -WingetId 'Gyan.FFmpeg'
-        if (-not (Test-Path -LiteralPath $resolvedOutputDir)) {
-            $null = New-Item -ItemType Directory -Path $resolvedOutputDir -Force
-        }
-        Write-Host "[输出目录] $resolvedOutputDir" -ForegroundColor DarkCyan
+        Write-Host "[基准输出目录] $baseOutputDir（共 $($items.Count) 项任务）" -ForegroundColor DarkCyan
 
         $failed = 0
         foreach ($item in $items) {
+            $itemDest = $baseOutputDir
+            if ($item.IsStructured -and $item.Name) {
+                $seriesDir = Get-SeriesOutputDir -BaseDir $baseOutputDir -Title $item.Name
+                if ((Split-Path -Leaf $baseOutputDir) -ne (Split-Path -Leaf $seriesDir)) {
+                    $itemDest = $seriesDir
+                }
+            }
             $code = Invoke-SingleDownload `
                 -TargetUrl $item.Url `
                 -ItemName $item.Name `
                 -Mode $NameMode `
                 -ItemReferer $item.Referer `
-                -ItemUserAgent $UserAgent `
+                -ItemUserAgent $item.UserAgent `
                 -CookiePath $Cookies `
                 -BrowserCookies $CookiesFromBrowser `
                 -Workers $ThreadCount `
-                -DestDir $resolvedOutputDir `
+                -DestDir $itemDest `
                 -ForceMp4:$Mp4 `
                 -Overwrite:$Force
             if ($code -ne 0) {

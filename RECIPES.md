@@ -71,7 +71,19 @@
   pwsh -NoProfile -File .\scripts\media-helper.ps1 -Action download -Url "页面URL" -CookiesFromBrowser edge -Mp4
   ```
 
-- **猫抓（Cat-Catch）一键单选/多选批量调用本地下载（`m3u8dl:` + `m3u8dlre:` 双协议 + 2 并发队列）**：
+- **猫抓（Cat-Catch）+ 全局快捷键 `Ctrl+Alt+D` 批量下载（推荐，零弹窗、零常驻进程）**：
+  1. 创建桌面快捷方式与全局快捷键（已自动检查无冲突）：
+     ```powershell
+     pwsh -NoProfile -File .\scripts\install-shortcut.ps1 -Action install
+     # 卸载 / 状态：-Action uninstall | status
+     ```
+  2. 打开 **猫抓设置 → 其他设置 / 复制选项**，将 **复制 M3U8** 与 **复制 MPD** 模板统一设置为：
+     ```text
+     tkv1:u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
+     ```
+  3. **日常批量使用**：在猫抓列表多选资源 → 点 **“复制”** → 按 **`Ctrl+Alt+D`**（或双击桌面 `猫抓批量下载` 图标），即在单窗口自动排队下载、按 `《剧名》` 子目录归档并无损封装为 MP4。
+
+- **猫抓（Cat-Catch）单条一键调用（`m3u8dl:` + `m3u8dlre:` 双协议）**：
   1. 注册当前用户双协议（无需管理员权限，自动备份）：
      ```powershell
      pwsh -NoProfile -File .\scripts\register-protocol.ps1 -Action install

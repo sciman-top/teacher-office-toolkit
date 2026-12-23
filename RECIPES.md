@@ -109,7 +109,7 @@
 
 ### 现象与真正根因（已实测 `.rels` 验证）
 - `.pptx` 存放在 OneDrive 同步目录中时，PowerPoint 的「插入/编辑超链接」对话框会在 **UI 展示层**自动把当前目录映射到云端 URI（`https://d.docs.live.net/<ID>/...`），导致「地址(E)」框显示为网络路径；**即使把文件复制到 OneDrive 的另一个子目录，弹窗里也会跟着变成新子目录的 `https://d.docs.live.net/...`**。
-- **关键事实**：实测解包 `.pptx` 内部的 `ppt/slides/_rels/*.rels` 后可见，只要是同目录插入的 `.html` / `.mp4` 等文件，**内部真实存储的往往本来就是纯相对路径**（如 `滑动变阻器（王耀强）.html`），并不是云端绝对地址。
+- **关键事实**：实测解包 `.pptx` 内部的 `ppt/slides/_rels/*.rels` 后可见，只要是同目录插入的 `.html` / `.mp4` 等文件，**内部真实存储的往往本来就是纯相对路径**（如 `课件动画.html`），并不是云端绝对地址。
 - 新版 OneDrive 桌面版已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关；修改 `global.ini` 的 `CoAuthEnabledUserSetting = false` 可让「文件 → 信息」显示本地磁盘路径，但**不能阻止** PowerPoint 在 OneDrive 目录的超链接弹窗中继续显示 `https://d.docs.live.net/...`。
 
 ### 正确排查与验收顺序

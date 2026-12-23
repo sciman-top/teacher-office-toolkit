@@ -105,33 +105,39 @@
 
 ---
 
-## 3. OneDrive 下 PPTX 超链接显示 `https://d.docs.live.net/` 排障
+## 3. OneDrive 下 PPTX 超链接变成 `https://d.docs.live.net/` 排障与最佳实践
 
-### 现象与真正根因（已实测 `.rels` 验证）
-- `.pptx` 存放在 OneDrive 同步目录中时，PowerPoint 的「插入/编辑超链接」对话框会在 **UI 展示层**自动把当前目录映射到云端 URI（`https://d.docs.live.net/<ID>/...`），导致「地址(E)」框显示为网络路径；**即使把文件复制到 OneDrive 的另一个子目录，弹窗里也会跟着变成新子目录的 `https://d.docs.live.net/...`**。
-- **关键事实**：实测解包 `.pptx` 内部的 `ppt/slides/_rels/*.rels` 后可见，只要是同目录插入的 `.html` / `.mp4` 等文件，**内部真实存储的往往本来就是纯相对路径**（如 `课件动画.html`），并不是云端绝对地址。
-- 新版 OneDrive 桌面版已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关；修改 `global.ini` 的 `CoAuthEnabledUserSetting = false` 可让「文件 → 信息」显示本地磁盘路径，但**不能阻止** PowerPoint 在 OneDrive 目录的超链接弹窗中继续显示 `https://d.docs.live.net/...`。
+### 根因与官方机制
+- `https://d.docs.live.net/<CID>/...` 是个人版 OneDrive 的官方云端端点；只要 `.pptx` 位于 OneDrive 同步目录，Office 就会在活动文档上下文中把路径映射到该 URL。
+- 新版 OneDrive 桌面版已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关；旧版 Office 的 `Hyperlink Base` 在 Microsoft 365 中也已基本失效。
+- **实测结论**：在 OneDrive 目录里通过 PowerPoint 插入/编辑同目录 `.html` 超链接并点击「确定」保存时，弹窗既可能只做 UI 拼接显示，也确实可能把 `https://d.docs.live.net/...` **真实写进** `ppt/slides/_rels/*.rels`，导致拷到 U 盘或断网教室电脑后无法打开。
 
-### 正确排查与验收顺序
-1. **先查真实存储，不要只信弹窗显示（推荐）**
-   关闭 PowerPoint 后，用 PowerShell 只读查看 `.pptx` 内 `ppt/slides/_rels/*.rels` 的真实 `Target`：
-   ```powershell
-   Add-Type -AssemblyName System.IO.Compression.FileSystem
-   $zip = [IO.Compression.ZipFile]::OpenRead("你的课件.pptx")
-   try {
-     $zip.Entries | Where-Object { $_.FullName -like "ppt/slides/_rels/*.rels" } | ForEach-Object {
-       $sr = [IO.StreamReader]::new($_.Open()); [xml]$doc = $sr.ReadToEnd(); $sr.Close()
-       $doc.Relationships.Relationship | Where-Object { $_.Type -like "*hyperlink*" } | Select-Object TargetMode, Target
-     }
-   } finally { $zip.Dispose() }
-   ```
-   - 如果 `Target` 已是纯相对文件名（如 `课件动画.html`）：**文件本身是健康的，无需折腾 OneDrive 设置**，拷到 U 盘或教室电脑断网即可正常打开。
-   - 如果 `Target` 真的写死了 `https://d.docs.live.net/...`：再按下方方法修复。
-2. **修复已被写死的云端链接**
-   - **最快**：在「编辑超链接 → 地址(E)」删掉 `https://d.docs.live.net/.../` 前缀，仅保留相对文件名并保存；
-   - **最稳（推荐打包分发前使用）**：将整个课件文件夹复制到非 OneDrive 本地目录（如 `D:\课件临时\`），再打开插入/确认超链接。
-3. **最终实机验收**
-   将整个文件夹移到**非 OneDrive 目录**（或断网），在幻灯片放映模式（`F5`）点击链接确认可正常打开本地 HTML。
-4. **关于修改 OneDrive `global.ini`（一般不需要，仅供特殊场景参考）**
-   - 只有当你需要「文件 → 信息」也显示本地盘路径时才考虑按需手动操作：退出 OneDrive → 备份 `%localappdata%\Microsoft\OneDrive\settings\Personal\global.ini` 为 `.bak` → **按原编码（个人版常见为 UTF-16 LE 无 BOM）**将 `CoAuthEnabledUserSetting = true` 改为 `false` → 设只读 → 重启 OneDrive。
-   - 锁只读可能影响 OneDrive 后续写入其他设置；不需要时应取消只读并从 `.bak` 还原。
+### 推荐方案：源头设置 + 习惯与分发兜底
+1. **源头设置（一次配置，替代 `global.ini` 锁只读 hack）**
+   - **PowerPoint 选项**：打开 **文件 → 选项 → 保存** → 勾选 **「默认情况下保存到计算机」**，取消勾选 **「默认情况下自动保存存储在云中的文件」**。
+   - **官方注册表策略（禁止 PowerPoint 协作锁定）**：
+     ```powershell
+     $reg = "HKCU:\SOFTWARE\Policies\Microsoft\Office\16.0\powerpoint\coauthoring"
+     New-Item -Path $reg -Force | Out-Null
+     New-ItemProperty -Path $reg -Name "PreventCoAuthoring" -Value 1 -PropertyType DWord -Force | Out-Null
+     ```
+     配置后重启 PowerPoint 生效（回滚：`Remove-ItemProperty -Path $reg -Name "PreventCoAuthoring"`）。
+   - 不再推荐修改 OneDrive `global.ini` 并设为只读（维护成本高，且无法阻止弹窗拼接云端路径）。
+2. **编辑习惯与分发兜底**
+   - **同文件夹打包**：`.pptx` 与配套 `.html` / `.mp4` 始终放在同一个文件夹（或固定子目录）中成组移动/复制。
+   - **弹窗防误写**：在「插入/编辑超链接」弹窗里看到 `https://d.docs.live.net/...` 时，不要直接点「确定」——应删掉前缀只留相对文件名（如 `课件动画.html`），或先点取消。
+   - **脱离 OneDrive 演示**：上课放映、拷 U 盘或发给同事前，把整个课件文件夹复制到**非 OneDrive 本地目录**（如 `D:\上课课件\` 或 U 盘）打开放映，避免点击相对路径时误跳 OneDrive 网页版。
+   - **类型限制提醒**：指向 `.html` / `.mp4` / `.pdf` 的普通超链接支持相对路径；从 Excel/Word「选择性粘贴 → 粘贴链接」嵌入的 OLE 对象始终是绝对路径，移动目录必断。
+
+### 偶发排障：只读核验 `.pptx` 内部真实 `Target`（按需使用）
+当怀疑某份旧课件已被写死云端 URL 时，关闭 PowerPoint 后可用以下命令只读检查：
+```powershell
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead("你的课件.pptx")
+try {
+  $zip.Entries | Where-Object { $_.FullName -like "ppt/slides/_rels/*.rels" } | ForEach-Object {
+    $sr = [IO.StreamReader]::new($_.Open()); [xml]$doc = $sr.ReadToEnd(); $sr.Close()
+    $doc.Relationships.Relationship | Where-Object { $_.Type -like "*hyperlink*" } | Select-Object TargetMode, Target
+  }
+} finally { $zip.Dispose() }
+```

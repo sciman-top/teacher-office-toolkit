@@ -102,3 +102,33 @@
        m3u8dlre:open?u=${url|to:base64}&t=${title|to:base64}&r=${referer|to:base64}&ua=${userAgent|to:base64}
        ```
   4. **队列与并发**：默认最多同时下载 `2` 个视频、每任务 `8` 线程（可在 `config.local.json` 中通过 `MaxConcurrentDownloads` / `ThreadCount` 调整），自动去重并无损封装为 MP4。
+
+---
+
+## 3. OneDrive 下 PPTX 超链接变成 `https://d.docs.live.net/` 排障
+
+### 现象与根因
+- `.pptx` 存放在 OneDrive 同步目录中，且 Office 启用了云端协同时，PowerPoint 会把文档基准路径映射为 `https://d.docs.live.net/<ID>/...`。
+- 在「插入超链接 → 当前文件夹」选择同目录 `.html`（或其他本地附件）时，地址会被自动补全为个人云端绝对路径，拷贝到 U 盘或断网的教室电脑上演示时将无法打开。
+- 新版 OneDrive 桌面版设置界面已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关。
+
+### 解决优先级（由浅入深）
+1. **最快方案：手动改相对路径**
+   在「插入/编辑超链接 → 地址(E)」输入框中删掉 `https://d.docs.live.net/.../` 前缀，仅保留相对文件名（如 `课件动画.html` 或 `子目录/课件动画.html`），保存 PPTX。
+2. **最稳方案（推荐打包/分发前使用）**
+   将整个课件文件夹（PPTX + HTML + 附件）复制到非 OneDrive 本地目录（如 `D:\课件临时\`），再打开并插入/确认超链接。
+3. **进阶方案（按需手动执行，不纳入 `setup.ps1` 自动修改）**
+   通过修改 OneDrive `global.ini` 强制关闭 Office 协作：
+   - 完全退出 OneDrive（确保 `OneDrive` 进程已结束）；
+   - 定位配置文件：个人版通常在 `%localappdata%\Microsoft\OneDrive\settings\Personal\global.ini`（企业/教育版多为 `Business1`），先备份为 `global.ini.bak`；
+   - **编码避坑**：个人版 `global.ini` 常见为 **UTF-16 LE 无 BOM** 编码，修改时必须保留原编码，避免按 UTF-8 覆盖或追加破坏格式；
+   - 将 `CoAuthEnabledUserSetting = true` 改为 `CoAuthEnabledUserSetting = false`（若无该行则按原编码追加）；
+   - 将 `global.ini` 设为只读（`ReadOnly`），防止 OneDrive 启动后自动改回 `true`；
+   - 后台重启 OneDrive。
+
+### 验收与避坑点
+- **确认基准路径已恢复本地**：完全关闭并从本地资源管理器重新打开 PPTX，进入 **「文件 → 信息」** 查看标题下方路径，确认显示为本地磁盘路径（如 `D: » OneDrive » ...`）而非 `https://d.docs.live.net/...`。
+- **旧超链接不会自动转换**：如果弹窗标题是 **「编辑超链接」**（带「删除链接」按钮），说明这是改设置前已写入 PPTX 的旧地址；需删除后重新「插入超链接」，或直接手动删掉 `https://d.docs.live.net/.../` 前缀并保存。
+- **断网/换目录验收**：保存后将整个文件夹移到另一目录（或断网），放映模式（`F5`）点击链接确认可正常打开本地 HTML。
+- **回滚方式**：退出 OneDrive，取消 `global.ini` 只读并从 `global.ini.bak` 还原，重启 OneDrive。
+- **副作用提示**：锁定 `global.ini` 只读可能影响 OneDrive 后续写入其他配置项，仅在确有需要时启用。

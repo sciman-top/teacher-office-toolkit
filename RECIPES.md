@@ -132,7 +132,8 @@
    New-ItemProperty -Path $c -Name "PreventCoAuthoring" -Value 1 -PropertyType DWord -Force | Out-Null
    ```
    配置后重启 PowerPoint 生效（回滚：分别 `Remove-ItemProperty` 删除上述 3 个键值）。
-   不再推荐修改 OneDrive `global.ini` 并设为只读（维护成本高，且无法阻止弹窗拼接云端路径）。
+   - **实测边界**：上述 3 个注册表项仅能统一默认保存/关闭自动保存/抑制协作锁定；**只要课件仍在 OneDrive 同步目录中，它们（以及修改 `global.ini` 锁只读）都无法阻止 PowerPoint 在超链接弹窗里把 `.html` 映射成 `https://d.docs.live.net/...`**。真正零翻车的做法只有「在地址框手动只填纯文件名并保存」或「将课件工作目录移出 OneDrive」。
+   - 不再推荐修改 OneDrive `global.ini` 并设为只读（维护成本高，且无法阻止弹窗拼接云端路径）。
 2. **编辑习惯与分发兜底**
    - **同文件夹打包**：`.pptx` 与配套 `.html` / `.mp4` 始终放在同一个文件夹（或固定子目录）中成组移动/复制。
    - **弹窗防误写**：在「插入/编辑超链接」弹窗里看到 `https://d.docs.live.net/...` 时，不要直接点「确定」——应删掉前缀只留相对文件名（如 `课件动画.html`），或先点取消。

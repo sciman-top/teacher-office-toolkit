@@ -105,30 +105,33 @@
 
 ---
 
-## 3. OneDrive 下 PPTX 超链接变成 `https://d.docs.live.net/` 排障
+## 3. OneDrive 下 PPTX 超链接显示 `https://d.docs.live.net/` 排障
 
-### 现象与根因
-- `.pptx` 存放在 OneDrive 同步目录中，且 Office 启用了云端协同时，PowerPoint 会把文档基准路径映射为 `https://d.docs.live.net/<ID>/...`。
-- 在「插入超链接 → 当前文件夹」选择同目录 `.html`（或其他本地附件）时，地址会被自动补全为个人云端绝对路径，拷贝到 U 盘或断网的教室电脑上演示时将无法打开。
-- 新版 OneDrive 桌面版设置界面已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关。
+### 现象与真正根因（已实测 `.rels` 验证）
+- `.pptx` 存放在 OneDrive 同步目录中时，PowerPoint 的「插入/编辑超链接」对话框会在 **UI 展示层**自动把当前目录映射到云端 URI（`https://d.docs.live.net/<ID>/...`），导致「地址(E)」框显示为网络路径；**即使把文件复制到 OneDrive 的另一个子目录，弹窗里也会跟着变成新子目录的 `https://d.docs.live.net/...`**。
+- **关键事实**：实测解包 `.pptx` 内部的 `ppt/slides/_rels/*.rels` 后可见，只要是同目录插入的 `.html` / `.mp4` 等文件，**内部真实存储的往往本来就是纯相对路径**（如 `滑动变阻器（王耀强）.html`），并不是云端绝对地址。
+- 新版 OneDrive 桌面版已移除「使用 Office 应用程序同步我打开的 Office 文件」GUI 开关；修改 `global.ini` 的 `CoAuthEnabledUserSetting = false` 可让「文件 → 信息」显示本地磁盘路径，但**不能阻止** PowerPoint 在 OneDrive 目录的超链接弹窗中继续显示 `https://d.docs.live.net/...`。
 
-### 解决优先级（由浅入深）
-1. **最快方案：手动改相对路径**
-   在「插入/编辑超链接 → 地址(E)」输入框中删掉 `https://d.docs.live.net/.../` 前缀，仅保留相对文件名（如 `课件动画.html` 或 `子目录/课件动画.html`），保存 PPTX。
-2. **最稳方案（推荐打包/分发前使用）**
-   将整个课件文件夹（PPTX + HTML + 附件）复制到非 OneDrive 本地目录（如 `D:\课件临时\`），再打开并插入/确认超链接。
-3. **进阶方案（按需手动执行，不纳入 `setup.ps1` 自动修改）**
-   通过修改 OneDrive `global.ini` 强制关闭 Office 协作：
-   - 完全退出 OneDrive（确保 `OneDrive` 进程已结束）；
-   - 定位配置文件：个人版通常在 `%localappdata%\Microsoft\OneDrive\settings\Personal\global.ini`（企业/教育版多为 `Business1`），先备份为 `global.ini.bak`；
-   - **编码避坑**：个人版 `global.ini` 常见为 **UTF-16 LE 无 BOM** 编码，修改时必须保留原编码，避免按 UTF-8 覆盖或追加破坏格式；
-   - 将 `CoAuthEnabledUserSetting = true` 改为 `CoAuthEnabledUserSetting = false`（若无该行则按原编码追加）；
-   - 将 `global.ini` 设为只读（`ReadOnly`），防止 OneDrive 启动后自动改回 `true`；
-   - 后台重启 OneDrive。
-
-### 验收与避坑点
-- **确认基准路径已恢复本地**：完全关闭并从本地资源管理器重新打开 PPTX，进入 **「文件 → 信息」** 查看标题下方路径，确认显示为本地磁盘路径（如 `D: » OneDrive » ...`）而非 `https://d.docs.live.net/...`。
-- **旧超链接不会自动转换**：如果弹窗标题是 **「编辑超链接」**（带「删除链接」按钮），说明这是改设置前已写入 PPTX 的旧地址；需删除后重新「插入超链接」，或直接手动删掉 `https://d.docs.live.net/.../` 前缀并保存。
-- **断网/换目录验收**：保存后将整个文件夹移到另一目录（或断网），放映模式（`F5`）点击链接确认可正常打开本地 HTML。
-- **回滚方式**：退出 OneDrive，取消 `global.ini` 只读并从 `global.ini.bak` 还原，重启 OneDrive。
-- **副作用提示**：锁定 `global.ini` 只读可能影响 OneDrive 后续写入其他配置项，仅在确有需要时启用。
+### 正确排查与验收顺序
+1. **先查真实存储，不要只信弹窗显示（推荐）**
+   关闭 PowerPoint 后，用 PowerShell 只读查看 `.pptx` 内 `ppt/slides/_rels/*.rels` 的真实 `Target`：
+   ```powershell
+   Add-Type -AssemblyName System.IO.Compression.FileSystem
+   $zip = [IO.Compression.ZipFile]::OpenRead("你的课件.pptx")
+   try {
+     $zip.Entries | Where-Object { $_.FullName -like "ppt/slides/_rels/*.rels" } | ForEach-Object {
+       $sr = [IO.StreamReader]::new($_.Open()); [xml]$doc = $sr.ReadToEnd(); $sr.Close()
+       $doc.Relationships.Relationship | Where-Object { $_.Type -like "*hyperlink*" } | Select-Object TargetMode, Target
+     }
+   } finally { $zip.Dispose() }
+   ```
+   - 如果 `Target` 已是纯相对文件名（如 `课件动画.html`）：**文件本身是健康的，无需折腾 OneDrive 设置**，拷到 U 盘或教室电脑断网即可正常打开。
+   - 如果 `Target` 真的写死了 `https://d.docs.live.net/...`：再按下方方法修复。
+2. **修复已被写死的云端链接**
+   - **最快**：在「编辑超链接 → 地址(E)」删掉 `https://d.docs.live.net/.../` 前缀，仅保留相对文件名并保存；
+   - **最稳（推荐打包分发前使用）**：将整个课件文件夹复制到非 OneDrive 本地目录（如 `D:\课件临时\`），再打开插入/确认超链接。
+3. **最终实机验收**
+   将整个文件夹移到**非 OneDrive 目录**（或断网），在幻灯片放映模式（`F5`）点击链接确认可正常打开本地 HTML。
+4. **关于修改 OneDrive `global.ini`（一般不需要，仅供特殊场景参考）**
+   - 只有当你需要「文件 → 信息」也显示本地盘路径时才考虑按需手动操作：退出 OneDrive → 备份 `%localappdata%\Microsoft\OneDrive\settings\Personal\global.ini` 为 `.bak` → **按原编码（个人版常见为 UTF-16 LE 无 BOM）**将 `CoAuthEnabledUserSetting = true` 改为 `false` → 设只读 → 重启 OneDrive。
+   - 锁只读可能影响 OneDrive 后续写入其他设置；不需要时应取消只读并从 `.bak` 还原。

@@ -114,15 +114,25 @@
 
 ### 推荐方案：源头设置 + 习惯与分发兜底
 1. **源头设置（一次配置，替代 `global.ini` 锁只读 hack）**
-   - **PowerPoint 选项**：打开 **文件 → 选项 → 保存** → 勾选 **「默认情况下保存到计算机」**，取消勾选 **「默认情况下自动保存存储在云中的文件」**。
-   - **官方注册表策略（禁止 PowerPoint 协作锁定）**：
-     ```powershell
-     $reg = "HKCU:\SOFTWARE\Policies\Microsoft\Office\16.0\powerpoint\coauthoring"
-     New-Item -Path $reg -Force | Out-Null
-     New-ItemProperty -Path $reg -Name "PreventCoAuthoring" -Value 1 -PropertyType DWord -Force | Out-Null
-     ```
-     配置后重启 PowerPoint 生效（回滚：`Remove-ItemProperty -Path $reg -Name "PreventCoAuthoring"`）。
-   - 不再推荐修改 OneDrive `global.ini` 并设为只读（维护成本高，且无法阻止弹窗拼接云端路径）。
+   可通过 PowerShell 一次写入以下 3 个官方注册表项（无需手动点 GUI；**建键前用 `Test-Path` 判断，勿对已有子键的父键用 `New-Item -Force` 以免清空子键**）：
+   ```powershell
+   # 1) 默认保存到计算机（等效「文件 → 选项 → 保存 → 默认情况下保存到计算机」）
+   $g = "HKCU:\SOFTWARE\Microsoft\Office\16.0\Common\General"
+   if (-not (Test-Path $g)) { New-Item -Path $g -Force | Out-Null }
+   New-ItemProperty -Path $g -Name "PreferCloudSaveLocations" -Value 0 -PropertyType DWord -Force | Out-Null
+
+   # 2) 默认关闭云端自动保存（等效取消勾选「默认情况下自动保存存储在云中的文件」）
+   $p = "HKCU:\SOFTWARE\Policies\Microsoft\Office\16.0\powerpoint"
+   if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
+   New-ItemProperty -Path $p -Name "autosavebydefaultadminchoice" -Value 2 -PropertyType DWord -Force | Out-Null
+
+   # 3) 禁止 PowerPoint 协作锁定
+   $c = "$p\coauthoring"
+   if (-not (Test-Path $c)) { New-Item -Path $c -Force | Out-Null }
+   New-ItemProperty -Path $c -Name "PreventCoAuthoring" -Value 1 -PropertyType DWord -Force | Out-Null
+   ```
+   配置后重启 PowerPoint 生效（回滚：分别 `Remove-ItemProperty` 删除上述 3 个键值）。
+   不再推荐修改 OneDrive `global.ini` 并设为只读（维护成本高，且无法阻止弹窗拼接云端路径）。
 2. **编辑习惯与分发兜底**
    - **同文件夹打包**：`.pptx` 与配套 `.html` / `.mp4` 始终放在同一个文件夹（或固定子目录）中成组移动/复制。
    - **弹窗防误写**：在「插入/编辑超链接」弹窗里看到 `https://d.docs.live.net/...` 时，不要直接点「确定」——应删掉前缀只留相对文件名（如 `课件动画.html`），或先点取消。
